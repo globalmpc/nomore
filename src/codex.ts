@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { readIfPresent } from "./fs.js";
 import type { Event } from "./types.js";
 
 export const resolveCodexHome = (env: NodeJS.ProcessEnv, home: string) => env.CODEX_HOME ?? join(home, ".codex");
@@ -11,7 +12,8 @@ export const resolveCodexHome = (env: NodeJS.ProcessEnv, home: string) => env.CO
 // ponytail: this directory only; the repo-root-to-cwd walk, project_doc_max_bytes and fallback filenames are not modelled (#21).
 export async function codexRuleFile(dir: string): Promise<string> {
   const override = join(dir, "AGENTS.override.md");
-  return (await readFile(override, "utf8").catch(() => "")).trim() ? override : join(dir, "AGENTS.md");
+  const text = await readIfPresent(override, readFile(override, "utf8"));
+  return text?.trim() ? override : join(dir, "AGENTS.md");
 }
 
 type Rec = { timestamp?: unknown; type?: string; payload: Record<string, any> };
@@ -50,7 +52,8 @@ async function touchesProject(file: string, project: string): Promise<boolean> {
 
 async function walk(dir: string): Promise<string[]> {
   const out: string[] = [];
-  for (const e of (await readdir(dir, { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
+  const entries = (await readIfPresent(dir, readdir(dir, { withFileTypes: true }))) ?? [];
+  for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (e.isDirectory()) out.push(...(await walk(join(dir, e.name))));
     else if (e.name.startsWith("rollout-") && e.name.endsWith(".jsonl")) out.push(join(dir, e.name));
   }
