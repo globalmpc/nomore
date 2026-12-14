@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isNegated } from "./detect.js";
+import { readIfPresent } from "./fs.js";
 import { idf, similarity } from "./group.js";
 import { normalize, tokens } from "./normalize.js";
 import { Suggestion, type Group } from "./types.js";
@@ -16,7 +17,7 @@ export async function readRuleLines(paths: string[], { imports = true }: { impor
   const read = async (path: string): Promise<string[]> => {
     if (seen.has(path)) return [];
     seen.add(path);
-    const text = await readFile(path, "utf8").catch(() => "");
+    const text = (await readIfPresent(path, readFile(path, "utf8"))) ?? "";
     const out: string[] = [];
     for (const raw of text.split("\n")) {
       const line = raw.trim();
