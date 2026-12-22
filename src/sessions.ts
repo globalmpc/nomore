@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { readIfPresent } from "./fs.js";
+import { isNotAPath, readIfPresent } from "./fs.js";
 import type { Event } from "./types.js";
 
 export const resolveConfigDir = (env: NodeJS.ProcessEnv, home: string) => env.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
@@ -21,7 +21,13 @@ export async function listSessionFiles(configDir: string, opts: { sinceMs: numbe
     if (opts.project !== undefined && d !== encodeProject(opts.project) && !d.startsWith(encodeProject(opts.project) + "-")) continue;
     const dir = join(root, d);
     if (entry.isSymbolicLink()) {
-      if (!(await readIfPresent(dir, stat(dir)))?.isDirectory()) continue;
+      // A broken link (missing target, a loop, a path through a file) is not a project folder: skip it. A target that
+      // exists but cannot be read still stops the run.
+      const target = await readIfPresent(dir, stat(dir)).catch((e: unknown) => {
+        if (isNotAPath(e)) return undefined;
+        throw e;
+      });
+      if (!target?.isDirectory()) continue;
     } else if (!entry.isDirectory()) continue;
     const names = (await readIfPresent(dir, readdir(dir))) ?? [];
     for (const f of names.filter((n) => n.endsWith(".jsonl")).sort()) {

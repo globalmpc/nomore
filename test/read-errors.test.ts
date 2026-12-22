@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listRollouts } from "../src/codex.js";
 import { runPipeline } from "../src/pipeline.js";
+import { readRuleLines } from "../src/rules.js";
 import { listSessionFiles } from "../src/sessions.js";
 
 type Agent = "claude" | "codex";
@@ -40,25 +41,55 @@ describe("input read failures", () => {
 
   it.each([
     { agent: "claude", file: "CLAUDE.md" },
-    { agent: "claude", file: "imported.md" },
     { agent: "codex", file: "AGENTS.md" },
     { agent: "codex", file: "AGENTS.override.md" },
   ] as const)("rejects a directory in place of $file", async ({ agent, file }) => {
     mkdirSync(sessionRoot(home, agent));
-    if (file === "imported.md") writeFileSync(join(home, "CLAUDE.md"), "@missing.md\n@imported.md\n");
     if (file === "AGENTS.override.md") writeFileSync(join(home, "AGENTS.md"), "A synthetic fallback rule.\n");
     const path = join(home, file);
     mkdirSync(path);
 
     const report = () => runPipeline({ configDir: home, days: 30, nowMs: Date.now(), agent });
     await expect(report()).rejects.toMatchObject({ code: "EISDIR", path });
-    if (file === "imported.md" || file === "AGENTS.override.md") expectFailure(run(agent), path, "it is a folder");
+    if (file === "AGENTS.override.md") expectFailure(run(agent), path, "it is a folder");
 
     rmSync(path, { recursive: true });
     await expect(report()).resolves.toMatchObject({ scannedSessions: 0 });
   });
 
+  // "@word" can be a mention, so an import line that is not a readable file path is skipped, not fatal: a folder,
+  // a path through a file, a name too long for the file system, or a symlink loop.
+  it("skips an import line that is not a readable file path", async () => {
+    mkdirSync(sessionRoot(home, "claude"));
+    mkdirSync(join(home, "docs"));
+    writeFileSync(join(home, "notes"), "A synthetic note.\n");
+    const lines = ["@missing.md", "@docs", "@notes/child", `@${"a".repeat(300)}`];
+    if (process.platform !== "win32") {
+      symlinkSync("loop", join(home, "loop"));
+      lines.push("@loop");
+    }
+    writeFileSync(join(home, "CLAUDE.md"), [...lines, "- A synthetic rule.", ""].join("\n"));
+
+    await expect(readRuleLines([join(home, "CLAUDE.md")])).resolves.toEqual(["A synthetic rule."]);
+    const result = run("claude");
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+  });
+
   describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("permission errors", () => {
+    it("rejects an imported rules file that exists but cannot be read", async () => {
+      mkdirSync(sessionRoot(home, "claude"));
+      const path = join(home, "imported.md");
+      writeFileSync(join(home, "CLAUDE.md"), "@imported.md\n");
+      writeFileSync(path, "- A synthetic rule.\n");
+      chmodSync(path, 0o000);
+      try {
+        expectFailure(run("claude"), path, "permission denied");
+      } finally {
+        chmodSync(path, 0o600);
+      }
+    });
+
     it.each(agents)("rejects an unreadable %s session root or child", async (agent) => {
       const root = sessionRoot(home, agent);
       const child = join(root, "fixture");
@@ -99,5 +130,23 @@ describe("input read failures", () => {
     symlinkSync(project, join(root, "linked-project"), "dir");
 
     await expect(list(home, "claude")).resolves.toEqual([join(root, "linked-project", "fixture.jsonl")]);
+  });
+
+  it.skipIf(process.platform === "win32")("skips broken project links: a loop, a path through a file, a missing target", async () => {
+    const root = sessionRoot(home, "claude");
+    const project = join(home, "synthetic-project");
+    mkdirSync(root);
+    mkdirSync(project);
+    writeFileSync(join(home, "plain-file"), "synthetic input");
+    writeFileSync(join(project, "fixture.jsonl"), "");
+    symlinkSync(project, join(root, "linked-project"), "dir");
+    symlinkSync("loop", join(root, "loop"));
+    symlinkSync(join(home, "plain-file", "child"), join(root, "through-a-file"));
+    symlinkSync(join(home, "missing"), join(root, "missing-target"));
+
+    await expect(list(home, "claude")).resolves.toEqual([join(root, "linked-project", "fixture.jsonl")]);
+    const result = run("claude");
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
   });
 });
