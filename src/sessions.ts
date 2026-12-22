@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { isNotAPath, readIfPresent } from "./fs.js";
 import type { Event } from "./types.js";
 
 export const resolveConfigDir = (env: NodeJS.ProcessEnv, home: string) => env.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
@@ -11,15 +12,26 @@ const encodeProject = (path: string) => path.replace(/[^a-zA-Z0-9]/g, "-");
 
 export async function listSessionFiles(configDir: string, opts: { sinceMs: number; project?: string }): Promise<string[]> {
   const root = join(configDir, "projects");
-  const dirs = await readdir(root).catch(() => [] as string[]);
+  const dirs = (await readIfPresent(root, readdir(root, { withFileTypes: true }))) ?? [];
   const files: string[] = [];
-  for (const d of dirs.sort()) {
+  for (const entry of dirs.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    const d = entry.name;
     // Sessions started in a subfolder live in their own encoded folder ("-repo-web"); lookalikes ("-repo-other") are
     // removed later by the cwd check in runPipeline.
     if (opts.project !== undefined && d !== encodeProject(opts.project) && !d.startsWith(encodeProject(opts.project) + "-")) continue;
-    const names = await readdir(join(root, d)).catch(() => [] as string[]);
+    const dir = join(root, d);
+    if (entry.isSymbolicLink()) {
+      // A broken link (missing target, a loop, a path through a file) is not a project folder: skip it. A target that
+      // exists but cannot be read still stops the run.
+      const target = await readIfPresent(dir, stat(dir)).catch((e: unknown) => {
+        if (isNotAPath(e)) return undefined;
+        throw e;
+      });
+      if (!target?.isDirectory()) continue;
+    } else if (!entry.isDirectory()) continue;
+    const names = (await readIfPresent(dir, readdir(dir))) ?? [];
     for (const f of names.filter((n) => n.endsWith(".jsonl")).sort()) {
-      const path = join(root, d, f);
+      const path = join(dir, f);
       // Deleted since readdir: skip it. Any other stat error (EACCES) keeps the file, so parseSession counts it unreadable.
       const mtime = await stat(path).then((st) => st.mtimeMs, (e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? -1 : Infinity));
       if (mtime >= opts.sinceMs) files.push(path);

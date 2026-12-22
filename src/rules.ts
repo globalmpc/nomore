@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isNegated } from "./detect.js";
+import { isNotAPath, readIfPresent } from "./fs.js";
 import { idf, similarity } from "./group.js";
 import { normalize, tokens } from "./normalize.js";
 import { Suggestion, type Group } from "./types.js";
@@ -13,15 +14,20 @@ const RULE_MATCH = 0.3; // spec › Rule check
 // AGENTS.md has no imports (Codex), so callers pass imports: false and an "@x" line stays plain text.
 export async function readRuleLines(paths: string[], { imports = true }: { imports?: boolean } = {}): Promise<string[]> {
   const seen = new Set<string>();
-  const read = async (path: string): Promise<string[]> => {
+  const read = async (path: string, imported = false): Promise<string[]> => {
     if (seen.has(path)) return [];
     seen.add(path);
-    const text = await readFile(path, "utf8").catch(() => "");
+    const text = (await readIfPresent(path, readFile(path, "utf8")).catch((e: NodeJS.ErrnoException) => {
+      // An "@word" line can be a mention rather than an import, so "not a readable path" skips it. Any other error
+      // means a real file could not be read and stops the run, so a rule is never reported as new by mistake.
+      if (imported && isNotAPath(e)) return undefined;
+      throw e;
+    })) ?? "";
     const out: string[] = [];
     for (const raw of text.split("\n")) {
       const line = raw.trim();
       const imp = imports ? line.match(/^@(\S+)$/) : null;
-      if (imp) out.push(...(await read(imp[1].startsWith("~/") ? join(homedir(), imp[1].slice(2)) : resolve(dirname(path), imp[1]))));
+      if (imp) out.push(...(await read(imp[1].startsWith("~/") ? join(homedir(), imp[1].slice(2)) : resolve(dirname(path), imp[1]), true)));
       else if (line !== "" && !line.startsWith("#")) out.push(line.replace(/^([-*]|\d+\.)\s+/, ""));
     }
     return out;

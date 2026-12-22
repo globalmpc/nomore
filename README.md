@@ -157,6 +157,9 @@ Runs locally on Node 20+ and makes no network requests (the package has no netwo
   skipped. **Writes, only with `--apply` and after your yes:** the file Codex reads in that folder
   (`AGENTS.override.md` if it has content, else `AGENTS.md`; the `--project` folder with `--project`), through a temp
   file and rename, and `nomore/adopted.json` under `CODEX_HOME` (readable only by you).
+- **When something can't be read:** if a sessions folder, a project folder or a rules file exists but can't be read,
+  nomore stops and names it rather than report on part of your data. A single unreadable transcript is skipped and
+  counted. An `@` line that isn't a readable file path (a folder, or a plain `@mention`) is ignored.
 - `--card` prints totals only, never message text.
 
 ## Contributing

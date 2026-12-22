@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { applyRules, recordAdoption } from "./apply.js";
 import { codexRuleFile, resolveCodexHome } from "./codex.js";
+import { readIfPresent } from "./fs.js";
 import { runPipeline } from "./pipeline.js";
 import { NOTHING_YET, NOTHING_YET_CODEX, RULE_PACK, RULE_PACK_CODEX, renderCard, renderReport, skippedFilesNote } from "./report.js";
 import { resolveConfigDir } from "./sessions.js";
@@ -24,7 +26,7 @@ Finds what you keep telling Claude Code (or Codex) and suggests CLAUDE.md (or AG
 // One readable reason for a file error, instead of a stack trace with temp-file paths.
 const reason = (e: unknown) => {
   const code = (e as NodeJS.ErrnoException).code;
-  return code === "EACCES" || code === "EPERM" ? "permission denied" : code === "EROFS" ? "read-only file system" : code === "EISDIR" ? "it is a folder" : (e as Error).message;
+  return code === "EACCES" || code === "EPERM" ? "permission denied" : code === "EROFS" ? "read-only file system" : code === "EISDIR" ? "it is a folder" : code === "ENOTDIR" ? "not a folder" : (e as Error).message;
 };
 
 // With --project, name the project (a typo shouldn't read as "you have no sessions at all"), and say if it doesn't exist.
@@ -118,7 +120,7 @@ async function main() {
   const name = codex ? "Codex" : "Claude Code";
   const pack = codex ? RULE_PACK_CODEX : RULE_PACK;
   const empty: Report = { scannedSessions: 0, skippedLines: 0, skippedFiles: 0, corrections: 0, suggestions: [] };
-  if (!existsSync(sessionsDir)) {
+  if (!(await readIfPresent(sessionsDir, stat(sessionsDir)))) {
     if (values.json) return console.log(JSON.stringify(empty, null, 2)), 0;
     const elsewhere = codex ? "If Codex keeps its data elsewhere, set CODEX_HOME to that folder." : "If Claude Code keeps its data elsewhere, set CLAUDE_CONFIG_DIR to that folder.";
     // ponytail: the hint only covers a missing projects folder, not an empty one; widen if Codex-only users still get lost.
@@ -138,7 +140,9 @@ async function main() {
 main().then(
   (code) => (process.exitCode = code),
   (e) => {
-    console.error(`nomore: ${reason(e)}`); // last resort: a message, not a stack trace
+    const path = (e as NodeJS.ErrnoException).path;
+    const target = path ? `Couldn't read ${path}: ` : "";
+    console.error(`nomore: ${target}${reason(e)}`); // a message, not a stack trace
     process.exitCode = 1;
   },
 );

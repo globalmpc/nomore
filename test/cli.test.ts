@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { copyFileSync, cpSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -426,19 +427,36 @@ describe("review round 2", () => {
     rmSync(dir, { recursive: true });
   });
 
-  it("--apply: a CLAUDE.md that can't be written gives one line and exit 1, no stack trace (issue #22)", async () => {
-    const { mkdirSync, rmSync } = await import("node:fs");
+  it("--apply reports a target failure after the prompt without adding rules", async () => {
     const dir = await config([
       ["-p", "s1", rec("/p", "s1", "keep answers short")],
       ["-p", "s2", rec("/p", "s2", "keep answers short")],
     ]);
-    mkdirSync(join(dir, "CLAUDE.md"));
-    const r = run(["--apply"], dir, "y\n");
-    expect(r.status).toBe(1);
-    expect(r.stderr.trim()).toMatch(/^Couldn't write \S*CLAUDE\.md: .+\. No rules were added\.$/);
-    expect(r.stderr).not.toMatch(/\n\s+at /);
-    rmSync(dir, { recursive: true });
-  });
+    const target = join(dir, "CLAUDE.md");
+    const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", "--apply"], {
+      env: { ...process.env, HOME: dir, USERPROFILE: dir, CLAUDE_CONFIG_DIR: dir },
+      timeout: 10_000,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+      if (!child.stdin.writableEnded && stdout.includes("[y/n/e/q]")) {
+        // The target was missing during the read; it is now an invalid destination.
+        mkdirSync(target);
+        child.stdin.end("y\n");
+      }
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => stderr += chunk);
+    try {
+      const [status] = await once(child, "close");
+      expect(stdout).toContain("[y/n/e/q]");
+      expect(status).toBe(1);
+      expect(stderr.trim()).toBe("Couldn't write " + target + ": it is a folder. No rules were added.");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });
 
 describe("--agent codex", () => {
@@ -661,14 +679,14 @@ describe("--agent codex --apply", () => {
     expect(bullets(readFileSync(join(home, "AGENTS.md"), "utf8"))).toEqual(bullets(once));
   });
 
-  // A folder named like AGENTS.md can't be written on any OS and as root, unlike chmod (same idiom as the Claude test, issue #22).
-  it("an AGENTS.md that can't be written gives one line and exit 1, no stack trace, nothing left behind (gate 4.3)", async () => {
+  it("an unreadable AGENTS.md stops --apply before prompts or writes (gate 4.3)", async () => {
     const { existsSync, mkdirSync, readdirSync, rmSync } = await fs();
     const { home, root } = await setup();
     mkdirSync(join(home, "AGENTS.md"));
     const r = apply(home);
     expect(r.status).toBe(1);
-    expect(r.stderr.trim()).toMatch(/^Couldn't write \S*AGENTS\.md: .+\. No rules were added\.$/);
+    expect(r.stdout).toBe("");
+    expect(r.stderr.trim()).toBe("nomore: Couldn't read " + join(home, "AGENTS.md") + ": it is a folder");
     expect(r.stderr).not.toMatch(/\n\s+at /);
     expect(readdirSync(home).filter((f) => f.includes(".nomore-"))).toEqual([]); // no temp file
     expect(existsSync(join(home, "nomore", "adopted.json"))).toBe(false); // nothing adopted
