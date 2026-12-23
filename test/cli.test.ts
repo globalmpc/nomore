@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { copyFileSync, cpSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { Report } from "../src/types.js";
 
@@ -602,11 +603,11 @@ describe("--agent codex --apply", () => {
     cpSync("test/fixtures/codex", home, { recursive: true });
     return { root, home };
   };
-  const apply = (home: string, extra: string[] = [], input = "y\nq\n") =>
+  const apply = (home: string, extra: string[] = [], env: NodeJS.ProcessEnv = {}, input = "y\nq\n") =>
     spawnSync(process.execPath, [join(process.cwd(), "node_modules/tsx/dist/cli.mjs"), "src/cli.ts", "--agent", "codex", "--days", "36500", "--apply", ...extra], {
       encoding: "utf8",
       input,
-      env: { ...process.env, CLAUDE_CONFIG_DIR: "/nonexistent", CODEX_HOME: home },
+      env: { ...process.env, CLAUDE_CONFIG_DIR: "/nonexistent", CODEX_HOME: home, ...env },
     });
   const bullets = (text: string) => text.split("\n").filter((l) => l.startsWith("- "));
 
@@ -624,6 +625,23 @@ describe("--agent codex --apply", () => {
     expect(Object.values(JSON.parse(readFileSync(log, "utf8"))).flat()).toHaveLength(1);
     expect(readdirSync(root, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith("CLAUDE.md"))).toEqual([]);
     expect(existsSync(join(home, "CLAUDE.md"))).toBe(false);
+  });
+
+  it("a log write that fails after the rules were added gives exit 1, and leaves no temp file", async () => {
+    const { existsSync, readdirSync, readFileSync, writeFileSync } = await fs();
+    const { root, home } = await setup();
+    const preload = join(root, "full-disk.mjs");
+    writeFileSync(preload, `import fsp from "node:fs/promises"; import { syncBuiltinESMExports } from "node:module";
+const rename = fsp.rename;
+fsp.rename = async (from, to) => { if (String(to).endsWith("adopted.json")) throw new Error("no space left"); return rename(from, to); };
+syncBuiltinESMExports();`);
+    const r = apply(home, [], { NODE_OPTIONS: `--import ${pathToFileURL(preload)}` });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("1 rule added to");
+    expect(r.stderr).toContain("Only the adoption log wasn't updated: no space left");
+    expect(bullets(readFileSync(join(home, "AGENTS.md"), "utf8"))).toHaveLength(1);
+    expect(existsSync(join(home, "nomore", "adopted.json"))).toBe(false);
+    expect(readdirSync(join(home, "nomore"))).toEqual([]);
   });
 
   it("--project writes <project>/AGENTS.md and leaves $CODEX_HOME alone", async () => {
@@ -779,7 +797,7 @@ describe("--agent codex --apply", () => {
     const home = mkdtempSync(join(tmpdir(), "nomore-"));
     mkdirSync(join(home, "sessions/2026/10"), { recursive: true });
     cpSync("test/fixtures/codex/sessions/2026/10/01", join(home, "sessions/2026/10/01"), { recursive: true });
-    const r = apply(home, [], "");
+    const r = apply(home, [], {}, "");
     rmSync(home, { recursive: true });
     expect(r.stdout).toContain("Meanwhile, start with the 20-rule pack");
     expect(r.stdout).toMatch(/rules\/AGENTS\.md/);
