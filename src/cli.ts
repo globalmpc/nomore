@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { applyRules, recordAdoption } from "./apply.js";
+import { adoptRules } from "./apply.js";
 import { codexRuleFile, resolveCodexHome } from "./codex.js";
 import { readIfPresent } from "./fs.js";
 import { runPipeline } from "./pipeline.js";
@@ -74,18 +74,14 @@ async function applyInteractively(report: Report, target: string, configDir: str
   if (chosen.length === 0) return console.log("No rules added."), 0;
   let result;
   try {
-    result = await applyRules(target, chosen.map((c) => c.text));
+    result = await adoptRules(target, configDir, chosen, new Date().toISOString());
   } catch (e) {
     // The write goes through a temp file and a rename, so nothing is half-written.
     return console.error(`Couldn't write ${target}: ${reason(e)}. No rules were added.`), 1;
   }
-  const { added, skipped } = result;
-  try {
-    for (const c of chosen.filter((c) => added.includes(c.text.trim()))) await recordAdoption(configDir, { ...c, text: c.text.trim(), target }, new Date().toISOString());
-  } catch (e) {
-    console.error(`Rules were added, but the adoption log wasn't updated: ${(e as Error).message}`);
-  }
+  const { added, skipped, logError } = result;
   console.log(`✓ ${added.length} ${added.length === 1 ? "rule" : "rules"} added to ${target}` + (skipped.length ? ` (${skipped.length} already there)` : ""));
+  if (logError) return console.error(`Only the adoption log wasn't updated: ${reason(logError)}`), 1;
   return 0;
 }
 
